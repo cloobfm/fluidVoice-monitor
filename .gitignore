@@ -1,0 +1,10 @@
+# Log files (contain personal transcription data)
+failures.log
+daily_stats.csv
+
+# macOS
+.DS_Store
+
+# Backup files
+*.tmp
+*.bak
