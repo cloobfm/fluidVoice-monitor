@@ -203,6 +203,15 @@ case "${1:-}" in
     printf "  %-10s %6d words  (%d transcriptions)\n" "Week:" "$week_words" "$week_count"
     printf "  %-10s %6d words  (%d transcriptions)\n" "Month:" "$month_words" "$month_count"
     printf "  %-10s %6d words  (%d transcriptions)\n" "All time:" "$all_words" "$all_count"
+
+    # Reset stats
+    long_press_resets=$(grep -c "long_press_signal" "$FAILURE_LOG" 2>/dev/null) || long_press_resets=0
+    manual_resets=$(grep -c "MANUAL OVERRIDE" "$FAILURE_LOG" 2>/dev/null) || manual_resets=0
+
+    echo ""
+    echo "Resets:"
+    echo "  Long press:    $long_press_resets"
+    echo "  Manual:        $manual_resets"
     echo ""
     exit 0
     ;;
@@ -294,39 +303,34 @@ ensure_fluidvoice() {
   fi
 }
 
+LONG_PRESS_SECONDS=10  # Hold for 10+ seconds to trigger reset
+
 echo "Fluid Monitor started at $(date)"
 echo "Watching: $LOG"
-echo "Will reset after $FAIL_THRESHOLD consecutive failures"
+echo "Long press reset: ${LONG_PRESS_SECONDS}+ seconds"
 echo "---"
 
 # Check FluidVoice is running at startup
 ensure_fluidvoice
 
+last_duration=0
+
 tail -F "$LOG" 2>/dev/null | while read line; do
-  # Detect empty transcription with sufficient samples (the main failure mode)
-  if echo "$line" | grep -q "Transcription completed: '' (confidence: 0.1)"; then
-    ((fail_count++))
-    echo "[$(date '+%H:%M:%S')] Empty transcription #$fail_count"
-    log_failure "empty_transcription" "$line"
-
-  # Detect 0 samples
-  elif echo "$line" | grep -qE "Starting transcription with 0 samples"; then
-    ((fail_count++))
-    echo "[$(date '+%H:%M:%S')] Zero samples #$fail_count"
-    log_failure "zero_samples" "$line"
-
-  # Successful transcription resets counter
-  elif echo "$line" | grep -qE "Transcription completed: '.+' \(confidence: 0\.[7-9]"; then
-    if [ $fail_count -gt 0 ]; then
-      echo "[$(date '+%H:%M:%S')] Success - reset counter (was $fail_count failures)"
-    fi
-    fail_count=0
+  # Capture duration from "Starting transcription with X samples (Y seconds)"
+  if echo "$line" | grep -q "Starting transcription with"; then
+    last_duration=$(echo "$line" | sed -n 's/.*(\([0-9.]*\) seconds).*/\1/p')
+    last_duration=${last_duration:-0}
   fi
 
-  # Reset after threshold reached
-  if [ $fail_count -ge $FAIL_THRESHOLD ]; then
-    log_reset "audio_toggle"
-    reset_audio
-    fail_count=0
+  # Detect empty transcription - check if it was a long press (intentional reset signal)
+  if echo "$line" | grep -q "Transcription completed: '' (confidence: 0.1)"; then
+    duration_int=${last_duration%.*}  # Remove decimal
+    duration_int=${duration_int:-0}
+
+    if [ "$duration_int" -ge "$LONG_PRESS_SECONDS" ] 2>/dev/null; then
+      echo "[$(date '+%H:%M:%S')] Long press detected (${last_duration}s) - triggering reset"
+      log_reset "long_press_signal (${last_duration}s)"
+      reset_audio
+    fi
   fi
 done
